@@ -46,6 +46,7 @@ from langchain_core.documents import Document
 load_dotenv()
 
 from structured_qa import init_qa, try_structured_answer
+from kpi_rank import try_kpi_ranking_answer
 
 app = Flask(__name__)
 CORS(app, origins=["https://usr-su3o.onrender.com"])
@@ -1965,15 +1966,27 @@ def _try_location_answer(question: str, year: str,
         # district 欄位包含，或 location 文字包含地區名
         return dist in d or dist in l
 
+    _UNI_KEYWORDS = re.compile(r'大學|學院|科技大|科大|專科|技術學院')
+
+    def _is_real_field(f: dict) -> bool:
+        """排除合作大學/學院被當成場域的情況（大學是合作機構而非執行場域）。"""
+        loc = f.get("location", "")
+        return not _UNI_KEYWORDS.search(loc)
+
     MAX_DISPLAY = 25
     result_plans: list[tuple[str, list[str]]] = []
     for pk in plan_keys:
         p = plans_data.get(pk, {})
         fields = p.get("fields", [])
         if counties:
-            fields = [f for f in fields
-                      if any(c in f.get("county", "") or f.get("county", "") in c
-                             for c in counties)]
+            county_fields = [f for f in fields
+                             if any(c in f.get("county", "") or f.get("county", "") in c
+                                    for c in counties)]
+            # 若縣市命中的場域全是大學/學校，不將此計畫列入（避免「合作大學誤判縣市」）
+            real_county_fields = [f for f in county_fields if _is_real_field(f)]
+            if not real_county_fields:
+                continue
+            fields = county_fields   # 顯示時仍含學校場域，但不用學校場域決定是否收入結果
         if district:
             fields = [f for f in fields if _field_matches_district(f, district)]
         if not fields:
@@ -3020,6 +3033,17 @@ def ask():
                 yield f"data: {json.dumps({'type': 'chunk', 'text': _rank_ans}, ensure_ascii=False)}\n\n"
                 total_ms = round((time.perf_counter() - t0) * 1000)
                 yield f"data: {json.dumps({'type': 'done', 'timing': {'total_ms': total_ms}, 'mode': 'loc_rank'}, ensure_ascii=False)}\n\n"
+                return
+
+            # ── ①-b3 KPI 排名短路：「哪5件課程數/修課人數最多」→ 直接從結構化索引排名 ──
+            _kpi_rank_ans = try_kpi_ranking_answer(question, year=year)
+            if _kpi_rank_ans:
+                print(f"[KPI-RANK] 課程/修課人數排名查詢，直接統計回傳")
+                _save_shortcut_history(_kpi_rank_ans, [])
+                yield f"data: {json.dumps({'type': 'sources', 'sources': []}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({'type': 'chunk', 'text': _kpi_rank_ans}, ensure_ascii=False)}\n\n"
+                total_ms = round((time.perf_counter() - t0) * 1000)
+                yield f"data: {json.dumps({'type': 'done', 'timing': {'total_ms': total_ms}, 'mode': 'kpi_rank'}, ensure_ascii=False)}\n\n"
                 return
 
             # ── ①-c 國內實踐場域：注入 context（不短路，讓所有搜尋路徑繼續跑）──
