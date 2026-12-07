@@ -264,8 +264,9 @@ RAG_PROMPT = PromptTemplate(
 【回答前請先判斷】
 請先理解使用者問題的精確意圖（例如：問的是完成狀態、進行中狀態、數量、原因等），再確認 context 中的內容是否對應到該意圖。若 context 描述的狀態或內容與使用者問的不一致（例如：使用者問完成，但 context 只有進行中的描述），視為無法回答。
 特別注意：若使用者詢問「是否需要」「是否必須」「規定上要不要」等規定性問題，context 中某計畫「有做過」某件事，不能作為該事項「有規定需要這樣做」的依據，應視為無法回答。
-無法回答時，請直接輸出以下文字，不得加任何前言或解釋：
+若問題完全無法從 context 回答，請直接輸出以下文字，不得加任何前言或解釋：
 「本系統僅收錄 USR 計畫成果報告，目前資料庫中沒有關於這個問題的相關資料，建議參考其他管道查詢。」
+若問題涉及多個部分，其中部分可從 context 回答、部分不能：請先回答可回答的部分，再以一句話說明限制（例如「本系統目前收錄的計畫書中無 115 年度資料」），不得因部分無法回答就整題拒答。
 若計畫書內容能直接回答，則照以下規則回答。
 
 【回答規則】
@@ -2587,6 +2588,18 @@ def ask():
     _ensure_year_loaded(year)
     vs = vectorstores.get(year) or vectorstores.get("114")
 
+    # 機關名稱同義詞展開（舊名 → 現名，雙向搜尋）
+    _ORGAN_SYNONYMS: list[tuple[str, str]] = [
+        ("林務局", "林業及自然保育署"),
+        ("農委會", "農業部"),
+        ("教育部體育署", "體育署"),
+    ]
+    for _old, _new in _ORGAN_SYNONYMS:
+        if _old in question and _new not in question:
+            question = question.replace(_old, f"{_old}（又稱{_new}）")
+        elif _new in question and _old not in question:
+            question = question.replace(_new, f"{_new}（前身為{_old}）")
+
     if not question:
         return jsonify({"error": "請輸入問題。"}), 400
     if len(question) > 500:
@@ -2670,7 +2683,7 @@ def ask():
             # ── 統一解析階段：學校/計畫偵測 + LLM 拆詞（一次完成）──
             _school = _extract_school(search_question)
             _detected_plan_key: str | None = None
-            _plan_school, _detected_plan_key = _extract_plan(search_question)
+            _plan_school, _detected_plan_key = _extract_plan(search_question, school_hint=_school)
             if _plan_school:
                 _school = _plan_school  # 計畫比學校更精確，優先用計畫的學校
             # 移除學校/計畫名，讓 LLM 只解析「想問什麼」
@@ -4858,6 +4871,7 @@ _REGION_TO_COUNTIES: dict[str, list[str]] = {
     '宜花':   ['宜蘭', '花蓮'],
     '花東':   ['花蓮', '台東'],
     '桃竹苗宜花': ['桃園', '新竹', '苗栗', '宜蘭', '花蓮'],
+    '桃竹宜花':  ['桃園', '新竹', '宜蘭', '花蓮'],
 }
 
 # 個別縣市關鍵字 → 縣市名稱
@@ -5019,9 +5033,11 @@ def _build_plan_name_index() -> dict[str, str]:
 _PLAN_NAME_INDEX: dict[str, str] = {}  # 延遲初始化（location_index 啟動後才建）
 
 
-def _extract_plan(question: str) -> tuple[str | None, str | None]:
+def _extract_plan(question: str, school_hint: str | None = None) -> tuple[str | None, str | None]:
     """從問題偵測計畫名稱，回傳 (school, plan_key)。
-    先完整比對，再用 8 字元子串部分比對。
+    1. 完整計畫名稱比對
+    2. 任意學校 8-char 子串比對
+    3. 若傳入 school_hint，在該學校的計畫裡做 4-char 比對
     """
     global _PLAN_NAME_INDEX
     if not _PLAN_NAME_INDEX:
@@ -5042,6 +5058,18 @@ def _extract_plan(question: str) -> tuple[str | None, str | None]:
                 school = plan_key.split('：', 1)[0]
                 print(f"[PLAN-DETECT] 部分命中（{chunk}）：{plan_key}")
                 return school, plan_key
+    # 4-char 比對：僅限已偵測到的學校，降低誤判風險
+    if school_hint:
+        for plan_name, plan_key in _PLAN_NAME_INDEX.items():
+            if not plan_key.startswith(school_hint + '：'):
+                continue
+            if len(plan_name) < 4:
+                continue
+            for i in range(len(plan_name) - 3):
+                chunk = plan_name[i:i+4]
+                if chunk in question:
+                    print(f"[PLAN-DETECT] 短字串命中（{chunk}，school={school_hint}）：{plan_key}")
+                    return school_hint, plan_key
     return None, None
 
 
