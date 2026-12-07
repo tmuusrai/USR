@@ -4371,6 +4371,8 @@ def ask():
             # ③ LLM：串流生成
             if _list:
                 _active_llm = llm_fast.bind(thinking_budget=0, temperature=0)  # 列舉型：固定輸出，避免件數飄移
+            elif _detected_plan_key:
+                _active_llm = llm_fast.bind(temperature=0)  # 核心計畫：來源固定，確保回答一致
             elif bool(_school) and not _usr_topic:
                 _active_llm = llm_fast  # 事實查詢：Flash 有思考
             else:
