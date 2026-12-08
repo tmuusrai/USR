@@ -2588,18 +2588,6 @@ def ask():
     _ensure_year_loaded(year)
     vs = vectorstores.get(year) or vectorstores.get("114")
 
-    # 機關名稱同義詞展開（舊名 → 現名，雙向搜尋）
-    _ORGAN_SYNONYMS: list[tuple[str, str]] = [
-        ("林務局", "林業及自然保育署"),
-        ("農委會", "農業部"),
-        ("教育部體育署", "體育署"),
-    ]
-    for _old, _new in _ORGAN_SYNONYMS:
-        if _old in question and _new not in question:
-            question = question.replace(_old, f"{_old}（又稱{_new}）")
-        elif _new in question and _old not in question:
-            question = question.replace(_new, f"{_new}（前身為{_old}）")
-
     if not question:
         return jsonify({"error": "請輸入問題。"}), 400
     if len(question) > 500:
@@ -2695,7 +2683,11 @@ def ask():
             if _school:
                 print(f"[PARSE] {'計畫' if _detected_plan_key else '學校'}偵測：{_detected_plan_key or _school}，LLM解析：{_llm_parse_q[:40]}")
 
-            _llm_kws, _llm_extended_kws, _llm_intent, _llm_district, _llm_ask_location = _llm_parse_query(_llm_parse_q if _llm_parse_q else search_question)
+            _llm_kws, _llm_extended_kws, _llm_intent, _llm_district, _llm_ask_location, _agency_pairs = _llm_parse_query(_llm_parse_q if _llm_parse_q else search_question)
+            # 機關名稱同義詞展開（LLM 動態辨識，不限硬編碼清單）
+            for _a_in_q, _a_other in _agency_pairs:
+                if _a_in_q in question and _a_other not in question:
+                    question = question.replace(_a_in_q, f"{_a_in_q}（又稱{_a_other}）")
             # 給使用者看的分類標籤，直接採用 LLM 判斷結果
             _llm_is_listing = (_llm_intent == "list") and not _detected_plan_key
             _intent_label = "【列舉型】" if _llm_is_listing else "【概念型】"
@@ -4627,18 +4619,19 @@ def _extract_query_terms(q: str) -> list[str]:
     return list(dict.fromkeys(result))
 
 
-def _llm_parse_query(q: str) -> tuple[list[str], list[str], str, str, bool]:
+def _llm_parse_query(q: str) -> tuple[list[str], list[str], str, str, bool, list[tuple[str, str]]]:
     """用 LLM 提取關鍵字、擴充相關詞、並理解使用者意圖。
-    回傳 (keywords, extended, intent, district, ask_location)。
+    回傳 (keywords, extended, intent, district, ask_location, agency_pairs)。
     intent: list / explain / location / compare / detail
     district: 問題中明確指定的鄉鎮區名稱（不含區/鄉/鎮後綴），無則空字串
     ask_location: 問題是否在詢問計畫的執行場域/地點
+    agency_pairs: [(問題中的名稱, 對應的另一個名稱), ...]，無則空 list
     失敗時退回 jieba + _LIST_INTENT_RE。
     """
     from langchain_core.messages import HumanMessage as _HMParse
     prompt = (
         "分析以下 USR 計畫查詢，只輸出 JSON，不要任何其他文字：\n"
-        '{"keywords": ["詞1","詞2",...], "extended": ["擴充詞1",...], "intent": "list", "district": "", "ask_location": false}\n\n'
+        '{"keywords": ["詞1","詞2",...], "extended": ["擴充詞1",...], "intent": "list", "district": "", "ask_location": false, "agency_pairs": [["問題中的機關名","對應的另一名稱"]]}\n\n'
         "【抽取 keywords 前，先在心裡回答：「這題在找的核心是什麼？」】\n"
         "例如：\n"
         "  「有哪些計畫做農業」→ 核心是計畫主題（農業）→ keywords=[\"農業\"]\n"
@@ -4666,6 +4659,9 @@ def _llm_parse_query(q: str) -> tuple[list[str], list[str], str, str, bool]:
         "ask_location：true/false，問題是否在詢問某計畫或學校的執行場域、實踐地點、在哪裡執行等地點資訊\n"
         "  true 範例：「執行場域」「場域在哪」「在哪裡執行」「計畫地點」「實踐場域有哪些」「在哪個縣市執行」\n"
         "  false 範例：「有哪些計畫」「計畫成效」「執行策略」「有多少件」\n\n"
+        "agency_pairs：若問題中出現台灣政府機關名稱（含舊名、新名、縮寫、全稱），請列出該機關在問題中的寫法與對應的另一個常用名稱，格式為 [[\"問題中的寫法\",\"對應名稱\"]]。\n"
+        "  例：「林務局」→ [[\"林務局\",\"林業及自然保育署\"]]；「農委會」→ [[\"農委會\",\"農業部\"]]；「教育部體育署」→ [[\"教育部體育署\",\"體育署\"]]\n"
+        "  若問題沒有機關名稱，填 []\n\n"
         f"查詢：{q}"
     )
     try:
@@ -4687,13 +4683,16 @@ def _llm_parse_query(q: str) -> tuple[list[str], list[str], str, str, bool]:
                 intent = "explain"
             district = _DIST_STRIP_RE.sub('', str(d.get("district", "")).strip())
             ask_location = bool(d.get("ask_location", False))
-            print(f"[LLM-PARSE] keywords={kws} extended={extended} intent={intent} district={district!r} ask_location={ask_location}")
-            return kws, extended, intent, district, ask_location
+            agency_pairs = [(str(a[0]).strip(), str(a[1]).strip())
+                            for a in d.get("agency_pairs", [])
+                            if isinstance(a, list) and len(a) == 2 and a[0] and a[1]]
+            print(f"[LLM-PARSE] keywords={kws} extended={extended} intent={intent} district={district!r} ask_location={ask_location} agency_pairs={agency_pairs}")
+            return kws, extended, intent, district, ask_location, agency_pairs
     except Exception as e:
         print(f"[LLM-PARSE] 失敗，退回 jieba：{e}")
     _fallback_intent = "list" if _LIST_INTENT_RE.search(q) else "explain"
     _fallback_loc = bool(_LOCATION_INTENT_RE.search(q))
-    return _extract_query_terms(q), [], _fallback_intent, "", _fallback_loc
+    return _extract_query_terms(q), [], _fallback_intent, "", _fallback_loc, []
 
 
 
