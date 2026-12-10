@@ -2594,6 +2594,7 @@ def ask():
         return jsonify({"error": "問題不得超過 500 字。"}), 400
 
     def generate():
+        nonlocal question
         try:
             t0 = time.perf_counter()
 
