@@ -251,10 +251,10 @@ embeddings = _CachedEmbeddings(_base_embeddings)
 
 # ── RAG Prompt ────────────────────────────────────────
 RAG_PROMPT = PromptTemplate(
-    input_variables=["context", "question", "user_profile"],
+    input_variables=["context", "question", "user_profile", "chat_history"],
     template="""你是一位熟悉大學 USR（University Social Responsibility）社會責任計畫的專業助理。
 請根據以下從計畫書中擷取的內容來回答問題。{user_profile}
-
+{chat_history}
 【計畫書內容】
 {context}
 
@@ -339,7 +339,7 @@ REVIEWER_PLAN_PROMPT = """你是 USR 計畫書評審委員，正在準備審查�
 
 REVIEWER_ANSWER_ONSITE = """你是 USR（大學社會責任）計畫的實地訪評委員。
 請根據以下計畫書資料，提供「實地訪評」的專業審查協助。
-
+{chat_history}
 【計畫書資料】
 {context}
 
@@ -387,7 +387,7 @@ REVIEWER_ANSWER_ONSITE = """你是 USR（大學社會責任）計畫的實地訪
 
 REVIEWER_ANSWER_WRITTEN = """你是 USR（大學社會責任）計畫的書面評審委員。
 請根據以下計畫書資料，提供「書面審查」的專業評核協助。
-
+{chat_history}
 【計畫書資料】
 {context}
 
@@ -443,7 +443,7 @@ REVIEWER_ANSWER_WRITTEN = """你是 USR（大學社會責任）計畫的書面�
 
 APPLICANT_ANSWER_PROMPT = """你是 USR（大學社會責任）計畫的申請輔導助理，協助大學了解其他學校的計畫執行狀況，作為規劃與改善的參考。
 請根據以下計畫書資料，提供結構化的執行情況分析。
-
+{chat_history}
 【計畫書資料】
 {context}
 
@@ -4342,8 +4342,16 @@ def ask():
                 context = f"【計畫摘要參考】\n{_out5_summary}\n\n" + context
 
             _user_profile = "" if user_type == "reviewer" else _get_user_profile(user_id)
+            _chat_history_str = ""
+            if history and use_context:
+                _recent = history[-2:]  # 最近兩輪即可
+                _lines = []
+                for _h in _recent:
+                    _lines.append(f"使用者：{_h['q']}")
+                    _lines.append(f"助理：{_h['a'][:1500]}")
+                _chat_history_str = "\n【前次對話參考】\n" + "\n".join(_lines) + "\n"
             prompt_value = (REVIEWER_PROMPT if user_type == "reviewer" else RAG_PROMPT).invoke(
-                {"context": context, "question": question, "user_profile": _user_profile}
+                {"context": context, "question": question, "user_profile": _user_profile, "chat_history": _chat_history_str}
             )
 
             sources = []
@@ -5379,8 +5387,17 @@ def subagent_ask():
                 _answer_tmpl = REVIEWER_ANSWER_ONSITE if reviewer_subtype == "onsite" else REVIEWER_ANSWER_WRITTEN
             else:
                 _answer_tmpl = APPLICANT_ANSWER_PROMPT
+            _agent_history_str = ""
+            if history and use_context:
+                _recent = history[-2:]
+                _lines = []
+                for _h in _recent:
+                    _lines.append(f"使用者：{_h['q']}")
+                    _lines.append(f"助理：{_h['a'][:1500]}")
+                _agent_history_str = "\n【前次對話參考】\n" + "\n".join(_lines) + "\n"
             prompt_msg = HumanMessage(content=_answer_tmpl.format(
-                question=question, context=context or "查無相關資料"
+                question=question, context=context or "查無相關資料",
+                chat_history=_agent_history_str
             ))
 
             cq = _queue.Queue()

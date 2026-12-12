@@ -637,6 +637,8 @@ async function newConversation() {
   currentConvId = crypto.randomUUID();
   convIsNew = true;
   chatId = crypto.randomUUID();
+  useContext = false;
+  setContextMode('fresh', document.querySelector('#context-seg .seg-btn'));
   document.getElementById("messages").innerHTML = "";
   const ragContent = document.getElementById("rag-body");
   if (ragContent) ragContent.innerHTML = '<div class="rag-empty"><span class="ico">🔍</span>提問後將顯示<br>引用的計畫書</div>';
@@ -1005,8 +1007,6 @@ async function askQuestion() {
     botEl.textContent = "⚠️ 無法連線至伺服器";
   } finally {
     document.getElementById("ask-btn").disabled = false;
-    useContext = false;
-    document.getElementById("context-btn").classList.remove("active");
   }
 }
 
